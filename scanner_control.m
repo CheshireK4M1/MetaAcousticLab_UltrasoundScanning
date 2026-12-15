@@ -5,30 +5,60 @@
 clear all;
 tic
 
-%scan constants------------------------------------------------------------
-    steps_per_meter = 157483.16; %number of steps the scanner takes per meter
-    
-    X_scan_dist = 0.34; %scan dimensions in meters
-    X_step = 500; %steps per move
-    X_move_resolution = X_step/steps_per_meter; %spatial resolution of each move
-    X_n = round(X_scan_dist*steps_per_meter/X_step); %total number of moves
-    X_speed = 2000; %steps taken per second
+% scan constants------------------------------------------------------------
+% the code is for a 3d scanning, with X, Y and Z axis being variables
+%------------the length is in unit of (m)------------
 
-    Y_scan_dist = 0.39; %scan dimensions in meters
-    Y_step = 500; %steps per move
-    Y_move_resolution = Y_step/steps_per_meter; %spatial resolution of each move
-    Y_n = round(Y_scan_dist*steps_per_meter/Y_step); %total number of moves
-    Y_speed = 2000; %steps taken per second
-
-    time_break_measure = 1; %Break time to take each measurement
-    time_break_tbd = 1.5; %tbd
-    time_break_reset = 25; %break after each full scan is performed, positioner moves back to origin 
+	% number of steps the scanner takes per meter
+    steps_per_meter = 200000; %the motor use a 5 micron step, so takes 200000 steps to finish 1m travel
     
-    %move testing------
+	% scan dimensions in meters
+    X_scan_dist = 0.6; 
+
+	% steps per move
+    X_step = 200; %5 micron for one step, 200 steps for 1mm travel
+
+	% spatial resolution (travel distance) of each move in meter
+    X_move_resolution = X_step/steps_per_meter; 
+
+	% total number of moves
+    X_n = round(X_scan_dist*steps_per_meter/X_step);
+
+	% steps taken per second
+    X_speed = 2000; %default speed by Velmax official document is 2000 steps per second
+
+	% The Y and Z parameters will be the same in meaning as X's
+	% Y parameters
+    Y_scan_dist = 0.6; 
+    Y_step = 200; %5 micron for one step, 200 steps for 1mm travel
+    Y_move_resolution = Y_step/steps_per_meter; 
+    Y_n = round(Y_scan_dist*steps_per_meter/Y_step); 
+    Y_speed = 2000; 
+
+	% Z parameters
+    Z_scan_dist = 0.6;
+    Z_step = 200; %5 micron for one step, 200 steps for 1mm travel
+    Z_move_resolution = Z_step/steps_per_meter;
+    Z_n = round(Z_scan_dist*steps_per_meter/Z_step);
+    Z_speed = 2000;
+
+	% Break time to take each measurement and allow stablizing
+    time_break_measure = 1; 
+
+	% tbd
+	% I don't know what this value is intended for, but seems it is currently used only after the first scan
+	% Maybe this is unnecessary in our future code
+    time_break_tbd = 1.5; 
+
+	% break after each full scan is completed, and allow the scanner to return to origin
+    time_break_reset = 60; 
+    
+    % move testing------
     % Y_n = 5;
     % X_n = 5;
     
-    Ntot=X_n*Y_n; %Total number
+	% Total number
+    Ntot=X_n*Y_n*Z_n; 
 
 %connect to lock-in amp and scanner----------------------------------------
     %Open GPIB Lock-in (if adress change enter command "tmtool" and scan GPIB) 

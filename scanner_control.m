@@ -1,4 +1,7 @@
 %scanner control code
+
+%clear remaining variable values in the working space
+%start a stopwatch
 clear all;
 tic
 

@@ -9,10 +9,8 @@ This document includes necessary information for setting up the scanner and alte
 | Parameter | Description |
 | --- | --- |
 | [Motor Config](docs/motor_config.md) | Motor step sizes, linear displacement, and VXC command values |
-| [Scan Dimensions](docs/scan_constants.md) | X and Y scanning range |
-| [Spatial Resolution](docs/spatial_resolution.md) | Distance per movement |
-| [Scan Speed](docs/scan_speed.md) | Motor movement speed |
-| [Measurement Time](docs/measurement_time.md) | Time between measurements |
+| [Scan Constants](docs/scan_constants.md) | Meaning of variables defining scanner operation, including step size and time break |
+| | |
 
 ## Experimental Setup
 

@@ -61,7 +61,7 @@ tic
     Ntot=X_n*Y_n*Z_n; 
 
 %connect to lock-in amp and scanner----------------------------------------
-    %Open GPIB Lock-in (if adress change enter command "tmtool" and scan GPIB) 
+    %Open GPIB Lock-in (if address change enter command "tmtool" and scan GPIB) 
         g=gpib('ni',0,8);
         fopen(g)
         fprintf(g,'*IDN?')

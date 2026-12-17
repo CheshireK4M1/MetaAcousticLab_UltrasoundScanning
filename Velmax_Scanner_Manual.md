@@ -8,8 +8,10 @@ This document includes necessary information for setting up the scanner and alte
 
 | Parameter | Description |
 | --- | --- |
+| [Scanner Connection and Initialization](docs/scanner_connection.md) | Test USB communication with the VXC in macOS Terminal, Windows Terminal, or MATLAB without moving the scanner |
 | [Motor Config](docs/motor_config.md) | Motor step sizes, linear displacement, and VXC command values |
 | [Scan Constants](docs/scan_constants.md) | Meaning of variables defining scanner operation, including step size and time break |
+|  |  |
 | | |
 
 ## Experimental Setup

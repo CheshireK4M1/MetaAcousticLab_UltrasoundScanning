@@ -1,10 +1,10 @@
 # Scan Constants
 
-[← Back to Home](../README.md)
+[← Back to Home](../../Velmax_Scanner_Manual.md#table-of-contents)
 
 ## Description
 
-These constants define the scan distance, spacing, point count, motor speed, and timing in [`scanner_control.m`](../scanner_control.m). The table uses the X axis as an example. The same definitions apply to corresponding variables with a `Y_` or `Z_` prefix.
+These constants define the scan distance, spacing, point count, motor speed, and timing in [`scanner_control.m`](../../scanner_control.m). The table uses the X axis as an example. The same definitions apply to corresponding variables with a `Y_` or `Z_` prefix.
 
 ## Variables and Units
 

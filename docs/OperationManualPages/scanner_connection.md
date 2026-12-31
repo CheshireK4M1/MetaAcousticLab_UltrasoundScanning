@@ -1,6 +1,6 @@
 # Scanner Connection and Initialization
 
-[← Back to Home](../Velmax_Scanner_Manual.md#key-parameters)
+[← Back to Home](../../Velmax_Scanner_Manual.md#table-of-contents)
 
 This page contains instructions for checking connection and communication to the Velmax scanner. Three methods including Windows Terminal, macOS terminal and MATLAB command panel are provided.  
 
@@ -10,9 +10,9 @@ This page contains instructions for checking connection and communication to the
 
 1. Keep clear of the stages. Use the common switched power strip for all three controller supplies. After startup, check for a steady green LED on **each** panel, including the bottom panel with the white Jog buttons. If a panel is dark, stop and check [power and cabling](#troubleshooting).
 2. Connect a USB **data** cable to the Micro-B socket labeled **USB** on the bottom panel. Identify the port on the computer you are using. Compare port lists before and after connecting the USB cable if several devices are listed.
-3. Close any other program using the port. Do not run [`scanner_control.m`](../scanner_control.m) for this test. Its original VXM connection uses `COM3` and 9,600 baud, and the script includes motion commands.
+3. Close any other program using the port. Do not run [`scanner_control.m`](../../scanner_control.m) for this test. Its original VXM connection uses `COM3` and 9,600 baud, and the script includes motion commands.
 
-The VXC defaults to **57,600 baud, 8 data bits, no parity, 1 stop bit (8N1), and no flow control**. The scripts below wait up to three seconds for a reply. See the [VXC-3 wiring diagram](velmex/VXC-3_Quick-Start_Connections-and-Setup.pdf#page=1) and [USB specifications](velmex/VXC_5.21_User-Manual_Step-Units-and-Programming.pdf#page=95).
+The VXC defaults to **57,600 baud, 8 data bits, no parity, 1 stop bit (8N1), and no flow control**. The scripts below wait up to three seconds for a reply. See the [VXC-3 wiring diagram](../VelmexSpecSheets/VXC-3_Quick-Start_Connections-and-Setup.pdf#page=1) and [USB specifications](../VelmexSpecSheets/VXC_5.21_User-Manual_Step-Units-and-Programming.pdf#page=95).
 
 ## macOS Terminal
 
@@ -196,7 +196,7 @@ clear vxc
 
 ## Status codes
 
-Any of these replies confirms two-way communication. Check the controller state separately before attempting motion. The codes are case-sensitive. See [Verify Status, page 60](velmex/VXC_5.21_User-Manual_Step-Units-and-Programming.pdf#page=60).
+Any of these replies confirms two-way communication. Check the controller state separately before attempting motion. The codes are case-sensitive. See [Verify Status, page 60](../VelmexSpecSheets/VXC_5.21_User-Manual_Step-Units-and-Programming.pdf#page=60).
 
 | Reply | Controller state |
 | --- | --- |
@@ -210,7 +210,7 @@ Any of these replies confirms two-way communication. Check the controller state 
 
 | Symptom | What to check |
 | --- | --- |
-| A panel is dark | USB can power the serial interface even with the bottom module off. Follow the lab shutdown procedure and switch all three supplies off together before checking external power connections. Leave the system off if the fault persists. See [VXC power checks, page 90](velmex/VXC_5.21_User-Manual_Step-Units-and-Programming.pdf#page=90). |
+| A panel is dark | USB can power the serial interface even with the bottom module off. Follow the lab shutdown procedure and switch all three supplies off together before checking external power connections. Leave the system off if the fault persists. See [VXC power checks, page 90](../VelmexSpecSheets/VXC_5.21_User-Manual_Step-Units-and-Programming.pdf#page=90). |
 | No USB port appears | Check the USB data cable, adapter and front-panel USB socket. Repeat port discovery. |
 | MATLAB shows the port only under `"all"`, or Windows reports access denied | Close the application using the port. Check for a [detached screen session](#releasing-a-screen-session) on macOS or run `clear vxc` for an existing MATLAB connection. |
-| Timeout or unreadable reply | Confirm all three panels have power, verify the selected port and check the configured baud rate. See [VXC baud settings, page 119](velmex/VXC_5.21_User-Manual_Step-Units-and-Programming.pdf#page=119). |
+| Timeout or unreadable reply | Confirm all three panels have power, verify the selected port and check the configured baud rate. See [VXC baud settings, page 119](../VelmexSpecSheets/VXC_5.21_User-Manual_Step-Units-and-Programming.pdf#page=119). |

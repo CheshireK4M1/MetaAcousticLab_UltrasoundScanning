@@ -1,200 +1,176 @@
-%scanner control code
+% SCANNER_CONTROL  Serpentine XY scan with a Velmex VXM and GPIB lock-in.
+% Requires Instrument Control Toolbox, a VISA driver and a GPIB adapter.
+% Check visadevlist and serialportlist("available") before connecting.
+% For the lab VXC and PicoScope, use tests/velmex_scan_test.m instead.
+% Verify the entire travel path, limits and cables. Stay at the physical
+% Stop button and emergency cutoff. The position registers cannot detect slip.
 
-%clear remaining variable values in the working space
-%start a stopwatch
-clear all;
-tic
+stagePort = "COM3";
+stageBaud = 9600;                    % Original VXM controller
+lockInAddress = "GPIB0::8::INSTR";   % NI board 0, primary address 8
 
-% scan constants------------------------------------------------------------
-% the code is for a 3d scanning, with X, Y and Z axis being variables
-%------------the length is in unit of (m)------------
+% Scan distances in meters. Point counts include the starting position.
+steps_per_meter = 200000;
+X_scan_dist = 0.6;
+X_step = 200;
+X_move_resolution = X_step/steps_per_meter;
+X_n = round(X_scan_dist/X_move_resolution);
+X_speed = 2000;                       % steps/s
 
-	% number of steps the scanner takes per meter
-    steps_per_meter = 200000; %the motor use a 5 micron step, so takes 200000 steps to finish 1m travel
-    
-	% scan dimensions in meters
-    X_scan_dist = 0.6; 
+Y_scan_dist = 0.6;
+Y_step = 200;
+Y_move_resolution = Y_step/steps_per_meter;
+Y_n = round(Y_scan_dist/Y_move_resolution);
+Y_speed = 2000;
 
-	% steps per move
-    X_step = 200; %5 micron for one step, 200 steps for 1mm travel
+time_break_measure = 1;              % seconds before and after a measurement
+time_break_tbd = 1.5;                % replaces the first post-measurement pause
 
-	% spatial resolution (travel distance) of each move in meter
-    X_move_resolution = X_step/steps_per_meter; 
+% The scan visits one XY plane. Z stays fixed.
+Ntot = X_n*Y_n;
+steps = [X_step Y_step];
+speeds = [X_speed Y_speed];
+validateattributes([X_n Y_n steps],{'double'},{'positive','integer','finite'});
+validateattributes(speeds,{'double'},{'positive','integer','<=',2000});
+travel_mm = ([X_n Y_n]-1).*steps * 1000/steps_per_meter;
+fprintf('%d x %d points. Travel from start: X +%g mm, Y +%g mm, then return.\n', ...
+    X_n,Y_n,travel_mm(1),travel_mm(2));
+assert(~isempty(which('visadev')), ...
+    'This lock-in scan needs Instrument Control Toolbox (visadev) and a VISA driver.');
+if any(speeds > 1000)
+    warning('scanner_control:speed', ...
+        'The original scan exceeds the recommended 5 mm/s. Check the load and speeds.');
+end
+assert(strcmp(input('Verify clearance and limit switches. Type SCAN to begin: ','s'),'SCAN'), ...
+    'Scan cancelled before connecting to hardware.');
 
-	% total number of moves
-    X_n = round(X_scan_dist*steps_per_meter/X_step);
+started = tic;
+Results = scanXY(stagePort,stageBaud,lockInAddress,X_n,Y_n,steps,speeds, ...
+    time_break_measure,time_break_tbd);
+COUNT = size(Results,1);
+DATA = struct('date',char(datetime('today','Format','dd-MMM-yyyy')), ...
+    'NX',X_n,'X_step',X_step,'NY',Y_n,'Y_step',Y_step, ...
+    'Amp',Results(:,1),'Pha',Results(:,2));
+save('Stop_Mbot_twist9_48x48_17000Hz_res_500_Jun5.mat','DATA');
+fprintf('Saved %d measurements in %.1f seconds.\n',COUNT,toc(started));
 
-	% steps taken per second
-    X_speed = 2000; %default speed by Velmax official document is 2000 steps per second
+function results = scanXY(port,baud,address,nx,ny,steps,speeds,settle,firstPause)
+% Function scope ensures cleanup on normal exit, errors and Ctrl+C.
+lockIn = visadev(address);
+lockInGuard = onCleanup(@() delete(lockIn));
+id = writeread(lockIn,"*IDN?");
+assert(~isempty(id) && strlength(strtrim(id))>0,'No lock-in identification received.');
+fprintf('Lock-in: %s\n',id);
 
-	% The Y and Z parameters will be the same in meaning as X's
-	% Y parameters
-    Y_scan_dist = 0.6; 
-    Y_step = 200; %5 micron for one step, 200 steps for 1mm travel
-    Y_move_resolution = Y_step/steps_per_meter; 
-    Y_n = round(Y_scan_dist*steps_per_meter/Y_step); 
-    Y_speed = 2000; 
+vxm = serialport(port,baud,"Timeout",3);
+vxm.UserData = "offline";
+stageGuard = onCleanup(@() releaseStage(vxm));
+configureTerminator(vxm,"CR");
+flush(vxm);
+expectStatus(vxm,'J');
+vxm.UserData = "online";
+send(vxm,'F');
+expectStatus(vxm,'R');
+% VXM M reports unused program bytes. Never clear a preloaded program.
+assert(readNumber(vxm,'M') == 256,'VXM program memory is not empty.');
+origin = [readNumber(vxm,'X') readNumber(vxm,'Y')];
+position = origin;
 
-	% Z parameters
-    Z_scan_dist = 0.6;
-    Z_step = 200; %5 micron for one step, 200 steps for 1mm travel
-    Z_move_resolution = Z_step/steps_per_meter;
-    Z_n = round(Z_scan_dist*steps_per_meter/Z_step);
-    Z_speed = 2000;
-
-	% Break time to take each measurement and allow stablizing
-    time_break_measure = 1; 
-
-	% tbd
-	% I don't know what this value is intended for, but seems it is currently used only after the first scan
-	% Maybe this is unnecessary in our future code
-    time_break_tbd = 1.5; 
-
-	% break after each full scan is completed, and allow the scanner to return to origin
-    time_break_reset = 60; 
-    
-    % move testing------
-    % Y_n = 5;
-    % X_n = 5;
-    
-	% Total number
-    Ntot=X_n*Y_n*Z_n; 
-
-%connect to lock-in amp and scanner----------------------------------------
-    %Open GPIB Lock-in (if address change enter command "tmtool" and scan GPIB) 
-        g=gpib('ni',0,8);
-        fopen(g)
-        fprintf(g,'*IDN?')
-        fscanf(g)
-
-    % Open Serial Translation stage VXM
-        vxm=serial('COM3','BaudRate',9600,'DataBits',8,'Parity','None','StopBits',1);
-        fopen(vxm)
-        % fprintf(vxm,'F,C,I2M200,I1M200,I2M-200,I1M-200,R')
-        % fprintf(vxm,'F,C,S3M3810,R')
-        % fprintf(vxm,'F,C,I1M-12600,R')
-        fprintf(vxm,['F,C,SA1M',num2str(X_speed)]);
-        fprintf(vxm,['F,C,S2M',num2str(Y_speed)]);
-
-        %Scanner settings
-        MovX=['F,C,I1M',num2str(X_step),',R'];
-        MovY=['F,C,I2M',num2str(Y_step),',R'];
-        %MovY1=['F,C,I2M',num2str(Y_step1),',R'];
-
-        Results=zeros(Ntot,2);
-        COUNT=0;
-
-%%% SCAN First X Line %%%--------------------------------------------------
-    pause(time_break_measure)
-
-    COUNT=COUNT+1
-    %%% Measure Amplitude
-    fprintf(g,'OUTP?3')
-    Results(COUNT,1)=str2double(fscanf(g));
-    %%% Measure Phase
-    fprintf(g,'OUTP?4')
-    Results(COUNT,2)=str2double(fscanf(g));
-    pause(time_break_tbd)
-
-    for jj=1:X_n-1
-
-            %%% MovX   
-            fprintf(vxm,MovX)
-            pause(time_break_measure)
-
-            COUNT=COUNT+1
-            %%% Measure Amplitude
-            fprintf(g,'OUTP?3')
-            Results(COUNT,1)=str2double(fscanf(g));
-            %%% Measure Phase
-            fprintf(g,'OUTP?4')
-            Results(COUNT,2)=str2double(fscanf(g));
-            pause(time_break_measure)
-
-
+results = zeros(nx*ny,2);
+count = 0;
+for row = 1:ny
+    if row > 1
+        position(2) = moveAxis(vxm,2,position(2),steps(2),speeds(2));
     end
-
-%%% Complete Total Scan X and Y %%%----------------------------------------
-    for ii=1:Y_n-1;
-
-        MovX=['F,C,I1M',num2str((-1)^ii.*X_step),',R'];
-        MovX_back=['F,C,I1M',num2str(-X_step*(X_n-1)),',R'];
-
-        % fprintf(vxm,MovX_back)
-        % pause(timing3)
-
-        %%% MovY   
-        fprintf(vxm,MovY)
-        pause(time_break_measure)
-
-        COUNT=COUNT+1
-        %%% Measure Amplitude
-        fprintf(g,'OUTP?3')
-        Results(COUNT,1)=str2double(fscanf(g));
-        %%% Measure Phase
-        fprintf(g,'OUTP?4')
-        Results(COUNT,2)=str2double(fscanf(g));
-        pause(time_break_measure)
-
-
-            for jj=1:X_n-1
-
-            %%% MovX   
-            fprintf(vxm,MovX)
-            pause(time_break_measure)
-
-            COUNT=COUNT+1
-            %%% Measure Amplitude
-            fprintf(g,'OUTP?3')
-            Results(COUNT,1)=str2double(fscanf(g));
-            %%% Measure Phase
-            fprintf(g,'OUTP?4')
-            Results(COUNT,2)=str2double(fscanf(g));
-            pause(time_break_measure)
-
-            end
-
-
-        % if mod(ii,2)==1
-        %   fprintf(vxm,MovY)
-        %   pause(time_break_measure)
-        % end
-
+    dx = (-1)^(row-1)*steps(1);
+    for col = 1:nx
+        if col > 1
+            position(1) = moveAxis(vxm,1,position(1),dx,speeds(1));
+        end
+        pause(settle);
+        count = count + 1;
+        amp = str2double(writeread(lockIn,"OUTP?3"));
+        phase = str2double(writeread(lockIn,"OUTP?4"));
+        assert(isscalar(amp) && isscalar(phase) && isreal(amp) && isreal(phase) && ...
+            isfinite(amp) && isfinite(phase),'Invalid lock-in reading at point %d.',count);
+        results(count,:) = [amp phase];
+        if count == 1
+            pause(firstPause);
+        else
+            pause(settle);
+        end
     end
+    fprintf('Completed row %d of %d (%d readings).\n',row,ny,count);
+end
 
-%Move Back to Origin-------------------------------------------------------
-    if mod(Y_n,2)==1
-        BackMov=['F,C,I2M',num2str(-1*Y_step*(Y_n-1)),',I1M',num2str(-1*X_step*(X_n-1)),',R'];
-        %BackMov=['F,C,I1M',num2str(-1*X_step*(X_n-1)),',I2M',num2str(-1*Y_step*(Y_n-1)),',R'];   
-          fprintf(vxm,BackMov)
-          pause(60)
-    else
-          BackMovY=['F,C,I2M',num2str(-1*Y_step*(Y_n-1)),',R'];
-          fprintf(vxm,BackMovY)
-          pause(60)
+% Return Y then X only after a complete scan. Never issue a zero index.
+for axis = [2 1]
+    delta = origin(axis)-position(axis);
+    if delta ~= 0
+        moveAxis(vxm,axis,position(axis),delta,speeds(axis));
     end
+end
+end
 
-    
-%save----------------------------------------------------------------------
-    DATA=struct('date',date,'NX',X_n,'X_step',X_step,'NY',Y_n,'Y_step',Y_step,'Amp',Results(:,1),'Pha',Results(:,2));
-    % save(['plastic_wrap_highest_res-',date],'DATA')
-    save(['Stop_Mbot_twist9_48x48_17000Hz_res_500_Jun5'],'DATA')
-    
-    % scans-----------------------------------
-    % microphone down
-    % 15-17kHz with 250Hz step sizes -- 9 scans
-    % naming convention
-    % 'Sbot_Mbot_twist9_48x48_(freq)Hz_res_500'
-    
-    % microphone up
-    % 15-17kHz with 250Hz step sizes -- 9 scans
-    % naming convention
-    % 'Sbot_Mtop_twist9_48x48_(freq)Hz_res_500'
+function target = moveAxis(vxm,axis,current,delta,speed)
+names = 'XY';
+target = current + delta;
+expectStatus(vxm,'R');
+vxm.UserData = "moving";
+send(vxm,sprintf('C,S%dM%d,I%dM%d,R',axis,speed,axis,delta));
+% A full return can exceed 60 seconds. Wait for completion on every move.
+timer = tic;
+deadline = abs(delta)/speed + 5;
+while vxm.NumBytesAvailable == 0
+    assert(toc(timer)<deadline,'Timed out waiting for %c motion.',names(axis));
+    pause(0.02);
+end
+assert(readByte(vxm)=='^','Unexpected VXM motion reply.');
+send(vxm,'C');
+expectStatus(vxm,'R');
+vxm.UserData = "online";
+actual = readNumber(vxm,names(axis));
+assert(actual==target,'%c stopped at %g steps, expected %g. Check limits and Stop.', ...
+    names(axis),actual,target);
+end
 
-    toc
-    clock
+function value = readNumber(vxm,cmd)
+send(vxm,cmd);
+value = str2double(readline(vxm));
+assert(isscalar(value) && isreal(value) && isfinite(value) && value==fix(value), ...
+    'Invalid VXM response to %s.',cmd);
+end
 
-    instrfind
-    fclose(instrfind)
-    clear g
-    clear vxm
+function expectStatus(vxm,expected)
+send(vxm,'V');
+status = readByte(vxm);
+assert(status==expected,'VXM status %c, expected %c.',status,expected);
+end
+
+function reply = readByte(vxm)
+reply = char(read(vxm,1,"uint8"));
+assert(~isempty(reply),'VXM response timed out.');
+end
+
+function send(vxm,cmd)
+% Immediate VXM commands have no trailing newline.
+write(vxm,uint8(cmd),"uint8");
+end
+
+function releaseStage(vxm)
+% An interrupted scan must not initiate any recovery moves.
+try
+    if vxm.UserData == "moving"
+        send(vxm,'K');
+        assert(readByte(vxm)=='^','No VXM stop acknowledgement.');
+        send(vxm,'C');
+    end
+    if vxm.UserData ~= "offline"
+        send(vxm,'Q');
+        expectStatus(vxm,'J');
+    end
+catch err
+    warning('scanner_control:cleanup','Check the stage and physical Stop. %s',err.message);
+end
+delete(vxm);
+end

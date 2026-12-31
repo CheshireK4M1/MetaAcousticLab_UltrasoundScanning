@@ -1,14 +1,14 @@
 # Scanner Motion Testing
 
-[← Back to Home](../Velmax_Scanner_Manual.md#key-parameters)
+[← Back to Home](../../Velmax_Scanner_Manual.md#table-of-contents)
 
-This page includes information related to motion testing of the scanner stage. Use [`scanner_test.m`](../scanner_test.m) in the project folder to measure the travel between the negative and positive limit switches on each axis, as well as testing movement behavior of the motors. The test runs **X → Y → Z** without collecting ultrasound data.
+This page includes information related to motion testing of the scanner stage. Use [`scanner_test.m`](../../tests/scanner_test.m) in the `tests` folder to measure the travel between the negative and positive limit switches on each axis, as well as testing movement behavior of the motors. The test runs **X → Y → Z** without collecting ultrasound data.
 
 [Test modes](#test-modes) · [Expected results](#expected-results) · [Storage and saving rules](#storage-and-saving-rules)
 
 ## Test modes
 
-Open the project folder in MATLAB and [check the USB connection](scanner_connection.md#matlab-command-window). Close any existing connection to the scanner port before starting the test.
+Open the project's `tests` folder in MATLAB and [check the USB connection](scanner_connection.md#matlab-command-window). Close any existing connection to the scanner port before starting the test.
 
 **Before motion**, check all six switches, clear people and cables from the full travel path, and secure the vertical load. Stay at the physical Stop button and emergency cutoff throughout the run.
 
@@ -49,7 +49,7 @@ MATLAB displays `scanner_spans` at the end of the test. Enter `disp(scanner_span
 
 ## Storage and saving rules
 
-MATLAB keeps **one results file**, `scanner_spans.mat`, in the project root beside `scanner_test.m`. It contains the same five variables as the workspace and stays in place between runs.
+MATLAB keeps **one results file**, `scanner_spans.mat`, in the `tests` folder beside `scanner_test.m`. It contains the same five variables as the workspace and stays in place between runs.
 
 | Test outcome | What happens to `scanner_spans.mat` |
 | --- | --- |
@@ -62,4 +62,4 @@ MATLAB keeps **one results file**, `scanner_spans.mat`, in the project root besi
 
 On the next `run`, MATLAB uses the saved spans to slow down 15 mm before each expected positive switch. It measures every span again. With no saved file, or in `calibrate` mode, the entire positive search runs at 4 mm/s. Use `calibrate` after moving a switch.
 
-To reload the last saved results without moving the scanner, open the project folder in MATLAB and enter `load("scanner_spans.mat")`.
+To reload the last saved results without moving the scanner, open the project's `tests` folder in MATLAB and enter `load("scanner_spans.mat")`.

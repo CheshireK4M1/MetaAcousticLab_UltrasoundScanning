@@ -1,6 +1,6 @@
 # Motor Config
 
-[← Back to Home](../README.md)
+[← Back to Home](../../Velmax_Scanner_Manual.md#table-of-contents)
 
 ## Full step vs. integer step vs. microstep
 

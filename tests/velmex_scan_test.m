@@ -1,33 +1,33 @@
 function S = velmex_scan_test(mode, port, opts)
-%VELMEX_SCAN_TEST Test VXC motion and PicoScope acquisition on a short X scan.
-%   S = velmex_scan_test                  Simulate both devices, no USB needed.
-%   S = velmex_scan_test("check")         Read XYZ and capture here, no motion.
-%   S = velmex_scan_test("run")           Supervised scan from the current X.
-%   S = velmex_scan_test("run","COM7")    Override the VXC serial port.
+%VELMEX_SCAN_TEST Center XYZ, then acquire a 5 mm by 5 mm XY raster.
+%   S = velmex_scan_test                     Simulate, no hardware or waits.
+%   S = velmex_scan_test("check","COM4")     Read XYZ and capture here. No motion.
+%   S = velmex_scan_test("run","COM4")       Supervised scan after confirmation.
 %
-% Run on the computer connected to BOTH devices. Confirm the VXC port with
-% serialportlist("available"). The Windows example default is COM3. Close
-% other connections to the port, the hydrophone GUI and the PicoScope app.
-% Requires Instrument Control Toolbox, PicoSDK, PicoScope Support Toolbox,
-% PS5000aConfig.m and picotech_ps5000a_generic.mdd on the MATLAB path.
-% The PicoScope 5000A driver opens the first available scope by USB.
+% For run, use scanner_test("calibrate",port) first to measure travel and
+% establish zero at each negative switch. That separate operation moves all
+% axes over their FULL travel. See docs/OperationManualPages/scanner_testing.md.
+% Recalibrate after a power cycle, lost position, re-zero or switch change.
+% A saved span alone cannot establish where the stage is.
 %
-% Use the xyz_hydrophone_gui_v6 defaults. CH A hydrophone +/-2 V, CH B
-% sync +/-5 V, one rising 1.5 V edge per burst, three 200 us shots at
-% 12 bits and 0 dB gain correction. The transmitter operates independently.
-% This function cannot start or stop it.
+% The VXC starts in idle Jog. Verify limits, cable clearance and load support
+% for the entire path. Stay at the physical Stop and emergency cutoff.
+% Only a successful scan returns to center. There is no homing or recovery
+% move in this function. Registers cannot detect mechanical slip.
 %
-% Read docs/scanner_testing.md before motion. Start clear of all switches.
-% Verify clearance from here to X +1 mm and back. Supervise at physical
-% Stop and the emergency cutoff. The register cannot detect missed steps.
-% No homing, zeroing, Y/Z moves, or automatic recovery move on error.
+% PicoScope 5000A, CH A only, DC coupled at +/-2 V. Each capture starts
+% immediately when armed. No trigger or transmitter sync is required.
+% For pulsed signals, a 200 us capture may miss the burst.
+% Requires PicoSDK and the Pico MATLAB driver's platform prototype and thunk.
+% The default Windows installation is detected automatically.
 %
-% S.voltage_V(:,shot,point) corresponds to S.time_s and S.position_mm(point,:).
-% S.triggerPrefix_V stores the first 3 us of CH B. S.capturedAt(point,shot)
-% is the host completion time. S.vpp_mV is the mean of the shot amplitudes.
-% The measurements are scope voltages with no pressure calibration.
-% Successful tests replace only their mode's file in hydrophone_data.
-% Use OutputDir="..." or ShowPlot=false to change the output settings.
+% Each run creates a unique v7.3 MAT file under OutputDir (hydrophone_data).
+% M = matfile(S.file); V = M.voltage_V(:,:,k);  % CH A samples x shots, point k
+% Only CH A waveforms are saved. M.pointLog stores one row
+% per completed point [index, XYZ register mm, Vpp mV, peak MHz, shot UTC
+% times in POSIX seconds]. Each full scan row is saved before moving on.
+% M.S includes the planned path and final summary.
+% Options: OutputDir="...", ShowPlot=false.
 
 arguments
     mode (1,1) string {mustBeMember(mode,["simulate","check","run"])} = "simulate"
@@ -36,53 +36,38 @@ arguments
     opts.ShowPlot (1,1) logical = usejava('desktop')
 end
 
-stepsPerMM = 200;                     % VXC integer steps, M02 lead screw
-speed = 200;                          % 1 mm/s
-settle_s = 0.5;
-offset = [0 50 100 150 200 150 100 50 0]';  % steps from current X
-if mode == "check", offset = 0; end
-sim = mode == "simulate";
-n = numel(offset);
+stepsPerMM = 200;                         % M02, integer VXC command units
 S.mode = mode;
-S.xOffset_mm = offset / stepsPerMM;
-S.speed_mm_s = speed / stepsPerMM;
-S.settle_s = settle_s;
-S.position_mm = nan(n,3);
-S.vpp_mV = nan(n,1);
-S.peak_MHz = nan(n,1);
+S.port = port;
+S.halfWidth_mm = 2.5;
+S.step_mm = 0.25;
+S.speed_mm_s = 5;
+S.settle_s = 1;
 S.shotsPerPosition = 3;
 S.capture_us = 200;
 S.bits = 12;
-S.triggerLevel_V = 1.5;
-S.capturedAt = NaT(n,S.shotsPerPosition);
-S.file = fullfile(opts.OutputDir,"velmex_scan_" + mode + ".mat");
-if ~isfolder(opts.OutputDir)
-    [ok,why] = mkdir(opts.OutputDir);
-    assert(ok,'Cannot create output folder. %s',why);
-end
-% Check that we can stage results before connecting to either instrument.
-assert(~isfolder(S.file),'Expected a MAT file at %s.',S.file);
-pending = [tempname(opts.OutputDir) '.mat'];
-fileGuard = onCleanup(@() discardPending(pending));
-save(pending,'S','-v7');
-
+S.dataChannel = "A";
+S.triggerEnabled = false;
+speed = S.speed_mm_s * stepsPerMM;
+sim = mode == "simulate";
+scanning = mode ~= "check";
+offset = rasterSteps(S.halfWidth_mm, S.step_mm, stepsPerMM);
+span = [];
 if sim
-    fprintf('SIMULATION - no device connections or settling delays.\n');
-    S.scope = "Synthetic 4 MHz burst";
-    start = [0 0 0];
-    pos = start;
+    % Odd spans exercise half-step centers without using lab calibration.
+    span = [120001 119999 120000];
+    start = [50 58000 62000];
     scope.dt = 20e-9;
     scope.n = round(S.capture_us*1e-6/scope.dt);
+    S.scope = "Simulated 4 MHz burst";
+    fprintf('SIMULATION only. No instruments, motion or waits.\n');
 else
-    % Keep both connections open for the entire scan.
-    assert(~isempty(which('icdevice')) && ~isempty(which('PS5000aConfig')), ...
-        'Install the PicoScope MATLAB driver and Instrument Control Toolbox first.');
-    enums = picoEnums();
-    device = icdevice('picotech_ps5000a_generic','');
-    scopeGuard = onCleanup(@() closePico(device));
-    scope = setupPico(device,enums,S);
-    S.scope = "PicoScope 5000A";
-    fprintf('PicoScope connected at %.1f MS/s. Opening VXC on %s.\n',1e-6/scope.dt,port);
+    assert(strcmp(pause('query'),'on'),'Enable MATLAB pauses before testing.');
+    if scanning
+        span = calibratedSpans(stepsPerMM);
+    else
+        offset = [0 0 0];
+    end
     vxc = serialport(port,57600,"Timeout",3);
     vxc.UserData = "offline";
     stageGuard = onCleanup(@() releaseStage(vxc));
@@ -94,81 +79,166 @@ else
     expectStatus(vxc,'R');
     checkConfiguration(vxc);
     start = readStage(vxc);
-    S.port = port;
-    fprintf('Starting XYZ registers (mm)  %.4f  %.4f  %.4f\n',start/stepsPerMM);
+    fprintf('VXC on %s ready. All limit switches inactive.\n',port);
 end
 
-S.time_s = (0:scope.n-1)'*scope.dt;
-prefix = min(scope.n,ceil(3e-6/scope.dt));
-S.voltage_V = nan(scope.n,S.shotsPerPosition,n);
-S.triggerPrefix_V = nan(prefix,S.shotsPerPosition,n);
+if scanning
+    center = span / 2;
+    targets = center + offset;
+    assert(all(start > 0 & start < span), ...
+        'XYZ outside calibrated interior. Check registers and recalibrate.');
+    assert(all(targets > 0 & targets < span,'all'), ...
+        'The full scan must fit strictly inside the measured travel.');
+else
+    center = [];
+    targets = start;
+end
+n = size(targets,1);
+S.span_mm = span / stepsPerMM;
+S.center_mm = center / stepsPerMM;
+S.start_mm = start / stepsPerMM;
+S.xOffset_mm = offset(:,1) / stepsPerMM;
+S.yOffset_mm = offset(:,2) / stepsPerMM;
+S.target_mm = targets / stepsPerMM;
+S.position_mm = nan(n,3);
+S.vpp_mV = nan(n,1);
+S.peak_MHz = nan(n,1);
+S.capturedAt = NaT(n,S.shotsPerPosition,'TimeZone','UTC');
+fprintf('Start XYZ (mm)   %.4f   %.4f   %.4f\n', S.start_mm);
+if ~sim
+    [scope,scopeGuard] = openPico(S); %#ok<ASGLU> Keep the scope open until cleanup.
+    S.scope = "PicoScope " + scope.model;
+end
+S.time_s = (0:scope.n-1)' * scope.dt;
+S.complete = false;
+fprintf('CH A only, untriggered. %d captures of %g us per point at %.1f MS/s.\n', ...
+    S.shotsPerPosition,S.capture_us,1e-6/scope.dt);
+if scanning
+    fprintf('Center XYZ (mm)  %.4f   %.4f   %.4f\n', S.center_mm);
+    fprintf(['Center X, Y, Z in order, then go to (-%g,-%g) mm from center.\n' ...
+        '%d points, %g mm spacing, %g mm/s, %g s per stop plus acquisition.\n' ...
+        'Z stays centered. Return XY to center only on success.\n'], ...
+        S.halfWidth_mm,S.halfWidth_mm,n,S.step_mm,S.speed_mm_s,S.settle_s);
+end
 
-% Require all three starting shots before issuing any motion command.
-fprintf('Point  X offset (mm)   Vpp (mV)   FFT peak (MHz)\n');
+% Check storage before any move. Buffer one row to limit disk overhead.
+bytes = 4 * scope.n * S.shotsPerPosition * n;
+[ok,why] = mkdir(opts.OutputDir);
+assert(ok,'Cannot create output folder. %s',why);
+if usejava('jvm')
+    folder = java.io.File(char(opts.OutputDir));
+    assert(double(folder.getUsableSpace()) > 1.1*bytes, ...
+        'Insufficient space for %.2f GB of traces plus overhead.',bytes/1e9);
+end
+stamp = string(datetime('now','Format','yyyyMMdd_HHmmss_SSS'));
+S.file = fullfile(opts.OutputDir,"velmex_scan_" + mode + "_" + stamp + ".mat");
+assert(~isfile(S.file),'Output file already exists.');
+fprintf('Output (%.2f GB before compression)  %s\n',bytes/1e9,S.file);
+if mode == "run"
+    fprintf(['Confirm current XYZ zeros at negative switches since power-up, all six\n' ...
+        'switches working, clear path and secured load. Stay at Stop and cutoff.\n']);
+    assert(strcmp(input('Type SCAN to center and scan, or Enter to cancel: ','s'),'SCAN'), ...
+        'Cancelled before motion.');
+end
+data = matfile(S.file,'Writable',true);
+data.S = S;
+rowLength = numel(unique(offset(:,1)));
+rowV = zeros(scope.n,S.shotsPerPosition,rowLength,'single');
+if scanning
+    data.voltage_V(scope.n,S.shotsPerPosition,n) = single(0);
+end
+data.pointLog = nan(n,6+S.shotsPerPosition);
+
+pos = start;
+if sim
+    vxc = [];
+end
+if scanning
+    pos = positionStage(vxc,pos,center,speed,span);
+    fprintf('XYZ center verified. Moving to first grid point.\n');
+    pos = positionStage(vxc,pos,targets(1,:),speed,span);
+end
+
 for k = 1:n
+    target = targets(k,:);
     if k > 1
-        delta = offset(k) - offset(k-1);
-        if sim
-            pos(1) = pos(1) + delta;
-        else
-            if k == 2
-                fprintf(['Verify all 6 switches, load support and cable clearance.\n' ...
-                    'X moves +1 mm and back in 0.25 mm steps at 1 mm/s. Stay at Stop and cutoff.\n']);
-                assert(strcmp(input('Type SCAN to move, or press Enter to cancel: ','s'),'SCAN'), ...
-                    'Scan cancelled before motion.');
-            end
-            verifyStage(vxc,start + [offset(k-1) 0 0]);
-            moveX(vxc,delta,speed);
-        end
+        % Includes row changes. Only one XY axis moves by one step.
+        delta = target - targets(k-1,:);
+        assert(delta(3)==0 && nnz(delta)==1 && sum(abs(delta))==S.step_mm*stepsPerMM, ...
+            'Invalid raster move at point %d.',k);
+        pos = positionStage(vxc,pos,target,speed,span);
     end
-    target = start + [offset(k) 0 0];
     if sim
-        assert(isequal(pos,target),'Simulated position mismatch.');
+        actual = pos;
     else
-        pos = verifyStage(vxc,target);
-        pause(settle_s);
+        pause(S.settle_s);
+        actual = verifyStage(vxc,target);
     end
+    V = zeros(scope.n,S.shotsPerPosition,'single');
     for shot = 1:S.shotsPerPosition
         if sim
-            [v,b] = syntheticBurst(S.time_s,pos(1)/stepsPerMM,shot);
+            v = syntheticBurst(S.time_s,offset(k,1:2)/stepsPerMM,shot);
         else
-            [v,b] = capturePico(scope);
+            v = capturePico(scope);
         end
-        S.capturedAt(k,shot) = datetime('now');
-        assert(all(isfinite(v)) && max(v)>min(v) && all(isfinite(b)), ...
-            'Invalid or flat trace at point %d, shot %d. Check the signal.',k,shot);
-        S.voltage_V(:,shot,k) = v;
-        S.triggerPrefix_V(:,shot,k) = b(1:prefix);
+        S.capturedAt(k,shot) = datetime('now','TimeZone','UTC');
+        assert(all(isfinite(v)) && max(v)>min(v), ...
+            'Invalid or flat trace at point %d, shot %d.',k,shot);
+        V(:,shot) = v;
     end
-    if ~sim, verifyStage(vxc,target); end
-    S.position_mm(k,:) = pos/stepsPerMM;
-    V = S.voltage_V(:,:,k);
+    if ~sim
+        verifyStage(vxc,target);
+    end
+    S.position_mm(k,:) = actual / stepsPerMM;
     S.vpp_mV(k) = 1e3*mean(max(V,[],1)-min(V,[],1));
     spectrum = mean(abs(fft(V-mean(V,1),[],1)),2);
     [~,bin] = max(spectrum(2:floor(scope.n/2)+1));
     S.peak_MHz(k) = bin/(scope.n*scope.dt)/1e6;
-    fprintf('%3d %11.3f %14.3f %13.4f\n',k,S.xOffset_mm(k),S.vpp_mV(k),S.peak_MHz(k));
+    col = mod(k-1,rowLength)+1;
+    rowV(:,:,col) = V;
+    if col==rowLength
+        points = (k-rowLength+1):k;
+        if scanning
+            data.voltage_V(:,:,points) = rowV;
+        else
+            data.voltage_V = rowV;
+        end
+        % Log last. NaNs identify rows not fully written if interrupted.
+        data.pointLog(points,:) = [points.' S.position_mm(points,:) ...
+            S.vpp_mV(points) S.peak_MHz(points) posixtime(S.capturedAt(points,:))];
+    end
+    if col==rowLength || k==1
+        fprintf('%4d/%d  XY offset (%6.2f,%6.2f) mm   %.2f mVpp   %.3f MHz\n', ...
+            k,n,S.xOffset_mm(k),S.yOffset_mm(k),S.vpp_mV(k),S.peak_MHz(k));
+    end
 end
-assert(isequal(pos,start),'Final position differs from the start.');
+
+if scanning
+    pos = positionStage(vxc,pos,center,speed,span);
+end
 if ~sim
+    pos = verifyStage(vxc,pos);
     restoreJog(vxc);
     clear stageGuard scopeGuard
 end
-
-% Commit only a complete test. Keep calibration and other modes separate.
-save(pending,'S','-v7');
-saved = load(pending,'S');
-assert(isequal(saved.S,S) && ~isfolder(S.file),'Cannot verify the scan file.');
-movefile(pending,S.file);
-fprintf('Saved scan data to %s\n',S.file);
-if opts.ShowPlot
-    plotScan(S);
+S.final_mm = pos/stepsPerMM;
+S.complete = true;
+data.S = S;
+fprintf('Completed %d points. Saved %s\n',n,S.file);
+if opts.ShowPlot && scanning
+    [x,~,ix] = unique(S.xOffset_mm);
+    [y,~,iy] = unique(S.yOffset_mm);
+    figure('Name',char("Velmex XY - " + mode),'NumberTitle','off');
+    imagesc(x,y,accumarray([iy ix],S.vpp_mV));
+    axis xy equal tight
+    xlabel('X from center (mm)'); ylabel('Y from center (mm)');
+    title('Mean peak-to-peak voltage (mV)'); colorbar
 end
 end
 
 function port = defaultPort()
 if ispc
-    port = "COM3";
+    port = "COM4";
 elseif ismac
     port = "/dev/cu.usbmodem00047414941";
 else
@@ -176,38 +246,64 @@ else
 end
 end
 
-function [v,b] = syntheticBurst(t,x,shot)
-% A 20-cycle burst with a Gaussian profile and repeatable shot variation.
+function offset = rasterSteps(radius,spacing,stepsPerMM)
+r = radius * stepsPerMM;
+step = spacing * stepsPerMM;
+assert(step>0 && step==fix(step) && r>0 && mod(r,step)==0,'Invalid grid.');
+grid = -r:step:r;
+[x,y] = meshgrid(grid,grid);
+x(2:2:end,:) = fliplr(x(2:2:end,:));
+offset = [reshape(x.',[],1) reshape(y.',[],1) zeros(numel(x),1)];
+end
+
+function span = calibratedSpans(stepsPerMM)
+file = fullfile(fileparts(mfilename('fullpath')),'scanner_spans.mat');
+assert(isfile(file),['Missing %s. First perform a supervised full-travel calibration ' ...
+    'with scanner_test("calibrate",port).'],file);
+cal = load(file,'X_span_mm','Y_span_mm','Z_span_mm');
+mm = [cal.X_span_mm cal.Y_span_mm cal.Z_span_mm];
+validateattributes(mm,{'double'},{'size',[1 3],'real','finite','positive'});
+span = round(mm * stepsPerMM);
+assert(all(abs(span - mm*stepsPerMM)<1e-7) && all(span <= [762 762 635]*stepsPerMM), ...
+    'Invalid measured spans. Recalibrate before scanning.');
+end
+
+function v = syntheticBurst(t,xy,shot)
 tau = t-50e-6;
-amplitude = 0.25*exp(-0.5*((x-0.5)/0.25)^2) * (1+0.02*(shot-2));
+amplitude = 0.25*exp(-sum(xy.^2)/(2*2^2)) * (1+0.02*(shot-2));
 v = amplitude * sin(2*pi*4e6*tau) .* (abs(tau)<2.5e-6);
-b = 3.3*double(t<1e-6);
 end
 
-function plotScan(S)
-figure('Name',char("Velmex scan - " + S.mode),'NumberTitle','off');
-tiledlayout(2,1);
-nexttile
-[~,k] = max(S.vpp_mV);
-plot(S.time_s*1e6,S.voltage_V(:,:,k)*1e3);
-xlabel('Time (us)'); ylabel('Signal (mV)'); grid on
-title(sprintf('%s | point %d at X offset %.2f mm',S.mode,k,S.xOffset_mm(k)));
-nexttile
-[~,turn] = max(S.xOffset_mm);
-plot(S.xOffset_mm(1:turn),S.vpp_mV(1:turn),'-o');
-if turn > 1
-    hold on
-    plot(S.xOffset_mm(turn:end),S.vpp_mV(turn:end),'--x');
-    legend('Outward','Return');
+%% Velmex VXC
+function current = positionStage(vxc,current,target,speed,span)
+% Use absolute indexes. Retain commanded half steps between moves even
+% when the controller reports only whole steps in its XYZ registers.
+assert(all(target > 0 & target < span) && speed>0 && speed<=1000, ...
+    'Target outside measured travel or invalid speed.');
+for axis = 1:3
+    distance = abs(target(axis) - current(axis));
+    if distance == 0, continue; end
+    next = current;
+    next(axis) = target(axis);
+    if ~isempty(vxc)
+        verifyStage(vxc,current);
+        vxc.UserData = "moving";
+        send(vxc,sprintf('C,S%dM%d,IA%dM%.1f,R',axis,speed,axis,target(axis)));
+        timer = tic;
+        while vxc.NumBytesAvailable == 0
+            assert(toc(timer)<distance/speed+5,'VXC motion timed out. Check physical Stop.');
+            pause(0.01);
+        end
+        assert(readByte(vxc)==double('^'),'VXC did not confirm index completion.');
+        vxc.UserData = "complete";
+        send(vxc,'C');
+        verifyStage(vxc,next);
+        vxc.UserData = "online";
+    end
+    current = next;
 end
-xlabel('X offset from start (mm)'); ylabel('Peak-to-peak (mV)'); grid on
 end
 
-function discardPending(path)
-if isfile(path), delete(path); end
-end
-
-%% Velmex VXC. Match scanner_test.m without invoking its homing sequence.
 function checkConfiguration(vxc)
 % Reject unexpected setup, disabled Stop, or a preloaded/associated program.
 expect(vxc,'getDM,','1');
@@ -226,8 +322,9 @@ end
 
 function pos = verifyStage(vxc,target)
 pos = readStage(vxc);
-% Allow only floating-point roundoff when adding to a fractional register.
-assert(all(abs(pos-target)<1e-8),'Expected XYZ steps %s, read %s. Motion aborted.', ...
+% As in scanner_test, whole-step registers can round a half-step midpoint.
+rounded = pos==fix(pos) & abs(pos-target)==0.5;
+assert(all(pos==target | rounded),'Expected XYZ steps %s, read %s. Motion aborted.', ...
     mat2str(target),mat2str(pos));
 end
 
@@ -246,22 +343,6 @@ for m = 1:3
         'Bad %c register value "%s".',axes(m),reply);
     pos(m) = str2double(reply);
 end
-end
-
-function moveX(vxc,delta,speed)
-assert(abs(delta) == 50 && speed == 200,'Unexpected test increment or speed.');
-expectStatus(vxc,'R');
-vxc.UserData = "moving";
-send(vxc,sprintf('C,S1M%d,I1M%d,R',speed,delta));
-timer = tic;
-while vxc.NumBytesAvailable == 0
-    assert(toc(timer) < abs(delta)/speed+5,'VXC motion timed out. Check physical Stop.');
-    pause(0.02);
-end
-assert(readByte(vxc) == double('^'),'VXC did not confirm index completion.');
-send(vxc,'C');                       % Clear the completed program before Jog
-expectStatus(vxc,'R');
-vxc.UserData = "online";
 end
 
 function expect(vxc,query,wanted)
@@ -301,8 +382,11 @@ function releaseStage(vxc)
 % Also runs on Ctrl+C. Never initiate a return move during cleanup.
 try
     if vxc.UserData == "moving"
-        send(vxc,'K');
+        % Decelerate the active index at the 1000 steps/s scan speed.
+        send(vxc,'D');
         assert(readByte(vxc) == double('^'),'No stop acknowledgement.');
+    end
+    if vxc.UserData == "moving" || vxc.UserData == "complete"
         send(vxc,'C');
     end
     if vxc.UserData ~= "offline", restoreJog(vxc); end
@@ -312,82 +396,107 @@ end
 delete(vxc);
 end
 
-%% PicoScope 5000A block acquisition, following xyz_hydrophone_gui_v6.m
-function E = picoEnums()
-ps5000aEnuminfo = [];
-PS5000aConfig;
-E = ps5000aEnuminfo;
-end
-
-function scope = setupPico(d,E,cfg)
-connect(d);
-set(d,'displayOutput',0);
-A = E.enPS5000AChannel.PS5000A_CHANNEL_A;
-B = E.enPS5000AChannel.PS5000A_CHANNEL_B;
-dc = E.enPS5000ACoupling.PS5000A_DC;
-range = E.enPS5000ARange;
-picoOK(invoke(d,'ps5000aSetChannel',A,PicoConstants.TRUE,dc,range.PS5000A_2V,0));
-picoOK(invoke(d,'ps5000aSetChannel',B,PicoConstants.TRUE,dc,range.PS5000A_5V,0));
-if d.channelCount == PicoConstants.QUAD_SCOPE
-    for channel = 2:3
-        picoOK(invoke(d,'ps5000aSetChannel',channel,PicoConstants.FALSE,dc,range.PS5000A_5V,0));
+%% PicoScope 5000A block capture via the vendor's MATLAB prototype and SDK.
+function [scope,guard] = openPico(cfg)
+arch = computer('arch');
+prototype = ['ps5000aMFile_' arch];
+library = 'ps5000a';
+if ispc
+    root = fullfile(getenv('ProgramFiles'),'Pico Technology');
+    driver = fullfile(root,'picosdk-ps5000a-matlab-instrument-driver-master',arch);
+    if isempty(which(prototype)) && isfolder(driver)
+        addpath(driver);
     end
+    dll = fullfile(root,'SDK','lib','ps5000a.dll');
+    if isfile(dll), library = dll; end
+else
+    library = 'libps5000a';
 end
-[status,~] = invoke(d,'ps5000aSetDeviceResolution',cfg.bits);
-picoOK(status);
-set(d,'numPreTriggerSamples',0);
-set(d,'numPostTriggerSamples',1000);
+assert(~isempty(which(prototype)), ...
+    'Add the PicoScope 5000A MATLAB driver %s folder to the MATLAB path.',arch);
+assert(~libisloaded('velmexPico'),'A Velmex PicoScope connection is already open.');
+loadlibrary(library,str2func(prototype),'alias','velmexPico');
+try
+    [status,h] = calllib('velmexPico','ps5000aOpenUnit',int16(0),[], ...
+        sprintf('PS5000A_DR_%dBIT',cfg.bits));
+catch err
+    unloadlibrary('velmexPico');
+    rethrow(err);
+end
+guard = onCleanup(@() closePico(h));
+assert(status~=3,'velmex_scan_test:noScope', ...
+    ['No PicoScope 5000A available (PicoSDK 0x03). Close the PicoScope app ' ...
+     'and other connections, then check USB and power.']);
+% PicoStatus.h: USB power only or a USB 3 device on a USB 2 port.
+if status==hex2dec('11A') || status==hex2dec('11E')
+    status = calllib('velmexPico','ps5000aChangePowerSource',h,status);
+end
+picoOK(status,'open scope');
+scope.handle = h;
+% PICO_VARIANT_INFO = 3. The second model digit gives the channel count.
+[status,model] = calllib('velmexPico','ps5000aGetUnitInfo',h,blanks(64),64,int16(0),3);
+picoOK(status,'read model');
+assert(startsWith(model,{'52','54'}),'Unexpected scope model %s.',model);
+scope.model = string(model);
+picoOK(calllib('velmexPico','ps5000aSetChannel',h,0,1,'PS5000A_DC','PS5000A_2V',0),'set A');
+% PicoSDK channels are zero-based. Disable every input after A.
+for channel = 1:(str2double(model(2))-1)
+    picoOK(calllib('velmexPico','ps5000aSetChannel',h,channel,0, ...
+        'PS5000A_DC','PS5000A_5V',0),'disable unused input');
+end
+[status,adc] = calllib('velmexPico','ps5000aMaximumValue',h,int16(0));
+picoOK(status,'read ADC scale');
+assert(adc>0,'Invalid ADC scale.');
+scope.maxADC = double(adc);
+picoOK(calllib('velmexPico','ps5000aSetSimpleTrigger',h,0,0,0, ...
+    'PS5000A_RISING',0,0),'disable trigger');
 for tb = 1:100
-    [status,ns,capacity] = invoke(d,'ps5000aGetTimebase2',tb,0);
-    if status ~= PicoStatus.PICO_INVALID_TIMEBASE, break; end
+    [status,ns,capacity] = calllib('velmexPico','ps5000aGetTimebase2', ...
+        h,tb,1000,single(0),int32(0),0);
+    if status~=14, break; end         % PICO_INVALID_TIMEBASE
 end
-picoOK(status);
+picoOK(status,'select timebase');
+scope.timebase = tb;
 scope.dt = double(ns)*1e-9;
 scope.n = round(cfg.capture_us*1e-6/scope.dt);
 assert(scope.n>=3 && scope.n<=capacity,'Unsupported PicoScope capture length.');
-set(d,'timebase',tb);
-set(d,'numPostTriggerSamples',scope.n);
-trigger = get(d,'Trigger');
-set(trigger(1),'autoTriggerMs',0);
-picoOK(invoke(trigger(1),'setSimpleTrigger',B,cfg.triggerLevel_V*1000,E.enPS5000AThresholdDirection.PS5000A_RISING));
-block = get(d,'Block');
-scope.block = block(1);
-scope.ratio = E.enPS5000ARatioMode.PS5000A_RATIO_MODE_NONE;
-scope.device = d;
+% Keep the CH A buffer alive until capture has stopped.
+scope.a = libpointer('int16Ptr',zeros(scope.n,1,'int16'));
+picoOK(calllib('velmexPico','ps5000aSetDataBuffer',h,0,scope.a,scope.n,0,0),'buffer A');
 end
 
-function [v,b] = capturePico(scope)
-picoOK(invoke(scope.block,'ps5000aRunBlock',0));
+function v = capturePico(scope)
+h = scope.handle;
+picoOK(calllib('velmexPico','ps5000aRunBlock',h,0,scope.n,scope.timebase, ...
+    int32(0),0,[],[]),'arm scope');
 timer = tic;
 while true
-    [status,ready] = invoke(scope.block,'ps5000aIsReady');
-    picoOK(status);
+    [status,ready] = calllib('velmexPico','ps5000aIsReady',h,int16(0));
+    picoOK(status,'check capture');
     if ready, break; end
-    assert(toc(timer)<5,'PicoScope timeout. Check CH B sync and 1.5 V rising trigger.');
+    assert(toc(timer)<5,'Untriggered CH A capture timed out. Check the PicoScope connection.');
     pause(0.005);
 end
-[count,overflow,a,b] = invoke(scope.block,'getBlockData',0,0,1,scope.ratio);
-picoOK(invoke(scope.device,'ps5000aStop'));
-assert(count==scope.n && count==numel(a) && count==numel(b),'Incomplete PicoScope block.');
-assert(bitand(double(overflow),3)==0,'PicoScope overflow. Check CH A/B input ranges.');
-v = double(a(:))/1000;                % Driver returns millivolts
-b = double(b(:))/1000;
+[status,count,overflow] = calllib('velmexPico','ps5000aGetValues',h,0, ...
+    uint32(scope.n),1,0,0,int16(0));
+picoOK(status,'read block');
+picoOK(calllib('velmexPico','ps5000aStop',h),'stop scope');
+assert(count==scope.n,'Incomplete PicoScope block.');
+assert(bitand(double(overflow),1)==0,'PicoScope overflow. Check the CH A +/-2 V input range.');
+v = double(scope.a.Value(:)) * (2/scope.maxADC);
 end
 
-function picoOK(status)
-assert(status == PicoStatus.PICO_OK,'PicoScope driver returned status %d.',status);
+function picoOK(status,operation)
+assert(status==0,'PicoScope failed to %s (status 0x%X).',operation,status);
 end
 
-function closePico(d)
-try
-    invoke(d,'ps5000aStop');
-catch err
-    warning('velmex_scan_test:picoStop','%s',err.message);
+function closePico(h)
+if h>0
+    calllib('velmexPico','ps5000aStop',h);
+    status = calllib('velmexPico','ps5000aCloseUnit',h);
+    if status~=0
+        warning('velmex_scan_test:close','PicoScope close status 0x%X.',status);
+    end
 end
-try
-    disconnect(d);
-catch err
-    warning('velmex_scan_test:picoDisconnect','%s',err.message);
-end
-delete(d);
+unloadlibrary('velmexPico');
 end

@@ -1,2 +1,5 @@
 # macOS Finder metadata
 .DS_Store
+
+# MATLAB calibration, scan, and other generated data
+*.mat
